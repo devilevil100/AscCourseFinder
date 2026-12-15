@@ -91,7 +91,7 @@ def level_of(code):
 def main():
     # ---- courses ----
     courses = {}
-    for r in csv.DictReader(open("iitb_courses_2026_sem1.csv")):
+    for r in csv.DictReader(open("iitb_courses_2026_sem2.csv")):
         code = r["Course Code"].strip()
         c = courses.get(code)
         if not c:
@@ -123,7 +123,7 @@ def main():
                      if g in GP and g not in ("FF", "FR"))
         graded = sum(n for g, n in dist.items() if g in GP)
         grades[r["Course Code"].strip()].append({
-            "year": r["Year"], "sec": r["Section"],
+            "year": r["Year"], "sem": r["Semester"], "sec": r["Section"],
             "total": int(r["Total Graded"] or 0), "dist": dist,
             "median": median_gp(dist),
             "passRate": round(100 * passed / graded) if graded else None,
@@ -186,9 +186,6 @@ def main():
     # ---- merge + course-level summary ----
     out = []
     for code, c in courses.items():
-        # drop IDC design studio courses that have no timetable slot
-        if c["deptPrefix"] == "ID,DE,DEP" and not any(o["cells"] for o in c["offerings"]):
-            continue
         cr = credits.get(code)
         c["credits"] = cr["credits"] if cr else None
         c["ltps"] = [cr["L"], cr["T"], cr["P"], cr["S"]] if cr else None
@@ -237,9 +234,17 @@ def main():
             '<title>ASC Course Explorer · IIT Bombay</title>'
             '<style>*{margin:0}body{background:#ECEBF1}</style></head><body>\n')
     tmpl = open("course_template.html").read()
-    data = json.dumps(payload, separators=(",", ":"))
+    # Split bulky drawer-only fields into a second block so first render is lighter.
+    details = {c["code"]: {k: c[k] for k in ("desc", "histInstr") if c.get(k)}
+               for c in payload["courses"]}
+    core = dict(payload, courses=[{k: v for k, v in c.items()
+                                   if k not in ("desc", "histInstr")}
+                                  for c in payload["courses"]])
+    data = json.dumps(core, separators=(",", ":"))
+    ddata = json.dumps({k: v for k, v in details.items() if v}, separators=(",", ":"))
     with open("index.html", "w") as f:
-        f.write(head + tmpl.replace("__DATA__", data) + "\n</body></html>\n")
+        f.write(head + tmpl.replace("__DATA__", data).replace("__DETAILS__", ddata)
+                + "\n</body></html>\n")
 
     print(f"{len(out)} courses, "
           f"{sum(len(c['grades']) for c in out)} grade rows -> site_data.json + index.html")

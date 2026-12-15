@@ -9,12 +9,16 @@ import csv, os, re, sys, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from bs4 import BeautifulSoup
 
-SEMESTER = "1"
-YEARS = ["2024", "2025"]
+PRIMARY = [("2024", "2"), ("2025", "2")]          # Spring 2025, Spring 2026
+# Used only for courses with no primary-term data (new / autumn-only / older):
+FALLBACK = [("2025", "1"), ("2024", "1"), ("2023", "2"), ("2023", "1"),
+            ("2022", "2"), ("2022", "1"), ("2021", "2"), ("2021", "1"),
+            ("2020", "2"), ("2020", "1"), ("2019", "2"), ("2019", "1"),
+            *[(str(y), sm) for y in range(2018, 2009, -1) for sm in ("2", "1")],
+            *[(str(y), sm) for y in range(2025, 2018, -1) for sm in ("3", "4")]]
 WORKERS = 6
 CACHE = "grade_cache"
-COOKIE = ("JSESSIONID=B6252B6B19F5F9CEF82ABE1632E042A8; "
-          "_ga=GA1.3.1012964073.1782648462")
+COOKIE = os.environ["ASC_COOKIE"]  # full Cookie header from a logged-in ASC session
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 REFERER = ("https://asc.iitb.ac.in/academic/Grading/statistics/"
@@ -25,19 +29,19 @@ GRADES = ["AA", "AB", "AC", "AD", "AP", "BB", "BC", "BD", "CC", "CD", "DD",
 GRADE_RE = re.compile(r"\b(" + "|".join(GRADES) + r")\b\s+(\d+)")
 
 
-def cache_path(code, year):
+def cache_path(code, year, sem):
     safe = re.sub(r"[^A-Za-z0-9]", "_", code)
-    return os.path.join(CACHE, f"{safe}_{year}_s{SEMESTER}.html")
+    return os.path.join(CACHE, f"{safe}_{year}_s{sem}.html")
 
 
-def fetch(code, year):
-    p = cache_path(code, year)
+def fetch(code, year, sem):
+    p = cache_path(code, year, sem)
     if os.path.exists(p) and os.path.getsize(p) > 0:
         with open(p, encoding="utf-8") as f:
             return f.read()
     url = ("https://asc.iitb.ac.in/academic/Grading/statistics/"
            "gradstatforcrse.jsp?" + urllib.parse.urlencode(
-               {"year": year, "semester": SEMESTER,
+               {"year": year, "semester": sem,
                 "txtcrsecode": code, "submit": "SUBMIT"}))
     req = urllib.request.Request(url, headers={
         "Cookie": COOKIE, "User-Agent": UA, "Referer": REFERER,
@@ -45,6 +49,8 @@ def fetch(code, year):
     })
     with urllib.request.urlopen(req, timeout=60) as r:
         html = r.read().decode("utf-8", "replace")
+    if "hcaptcha" in html.lower():
+        raise SystemExit("ASC session expired (login page returned) - refresh ASC_COOKIE")
     with open(p, "w", encoding="utf-8") as f:
         f.write(html)
     return html
@@ -83,19 +89,15 @@ def parse_sections(txt):
 def main():
     os.makedirs(CACHE, exist_ok=True)
     codes = {}
-    for r in csv.DictReader(open("iitb_courses_2026_sem1.csv")):
+    for r in csv.DictReader(open("iitb_courses_2026_sem2.csv")):
         c = r["Course Code"].replace(" ", "")
         if c not in codes:
             codes[c] = (r["Department Prefix"], r["Department"],
                         r["Course Code"], r["Course Name"])
-    jobs = [(c, y) for c in codes for y in YEARS]
-    print(f"{len(codes)} codes x {len(YEARS)} yrs = {len(jobs)} lookups",
-          file=sys.stderr)
-
     def work(job):
-        code, year = job
+        code, year, sem = job
         try:
-            html = fetch(code, year)
+            html = fetch(code, year, sem)
             txt = re.sub(r"\s+", " ", BeautifulSoup(html, "lxml")
                          .get_text(" ", strip=True))
             status = classify(txt)
@@ -105,18 +107,31 @@ def main():
                           r"[A-Z]{2,4}\s?\d+[A-Z]* is NOT|Home|\Z)", txt)
             if m:
                 name = m.group(1).strip()
-            return code, year, status, name, secs, None
+            return code, year, status, name, secs, None, sem
         except Exception as e:
-            return code, year, "FETCH_ERROR", None, [], str(e)
+            return code, year, "FETCH_ERROR", None, [], str(e), sem
 
-    results, done = [], 0
-    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-        futs = {ex.submit(work, j): j for j in jobs}
-        for fut in as_completed(futs):
-            results.append(fut.result())
-            done += 1
-            if done % 200 == 0:
-                print(f"  ...{done}/{len(jobs)}", file=sys.stderr)
+    def run(jobs):
+        out, done = [], 0
+        with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+            futs = {ex.submit(work, j): j for j in jobs}
+            for fut in as_completed(futs):
+                out.append(fut.result())
+                done += 1
+                if done % 200 == 0:
+                    print(f"  ...{done}/{len(jobs)}", file=sys.stderr)
+        return out
+
+    jobs = [(c, y, sm) for c in codes for y, sm in PRIMARY]
+    print(f"pass 1: {len(codes)} codes x {len(PRIMARY)} terms = {len(jobs)} lookups",
+          file=sys.stderr)
+    results = run(jobs)
+    have = {r[0] for r in results if r[2] == "HAS_DATA"}
+    missing = [c for c in codes if c not in have]
+    jobs = [(c, y, sm) for c in missing for y, sm in FALLBACK]
+    print(f"pass 2: {len(missing)} codes without data x {len(FALLBACK)} terms "
+          f"= {len(jobs)} lookups", file=sys.stderr)
+    results += run(jobs)
 
     # coverage report
     from collections import Counter
@@ -125,10 +140,10 @@ def main():
         w = csv.writer(f)
         w.writerow(["Department Prefix", "Department", "Course Code",
                     "Course Name", "Year", "Semester", "Status", "Sections"])
-        for code, year, status, name, secs, err in sorted(
-                results, key=lambda x: (x[0], x[1])):
+        for code, year, status, name, secs, err, sem in sorted(
+                results, key=lambda x: (x[0], x[1], x[6])):
             dp, dept, disp, dname = codes[code]
-            w.writerow([dp, dept, disp, name or dname, year, SEMESTER,
+            w.writerow([dp, dept, disp, name or dname, year, sem,
                         status, ",".join(s[0] for s in secs)])
 
     # section-wise grades, long format, NO avg
@@ -139,14 +154,14 @@ def main():
                     "Course Name", "Year", "Semester", "Section",
                     "Total Graded"] + grade_cols)
         rows = []
-        for code, year, status, name, secs, err in results:
+        for code, year, status, name, secs, err, sem in results:
             if status != "HAS_DATA":
                 continue
             dp, dept, disp, dname = codes[code]
             for sec, total, grades in secs:
-                rows.append([dp, dept, disp, name or dname, year, SEMESTER,
+                rows.append([dp, dept, disp, name or dname, year, sem,
                              sec, total] + [grades.get(g, "") for g in grade_cols])
-        rows.sort(key=lambda r: (r[2], r[4], r[6]))   # code, year, section
+        rows.sort(key=lambda r: (r[2], r[4], r[5], r[6]))   # code, year, section
         w.writerows(rows)
 
     print("\n=== COVERAGE (course-year lookups) ===")

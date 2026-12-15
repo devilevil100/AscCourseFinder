@@ -189,6 +189,7 @@
   .pexpr.eq{background:var(--surface-2);color:var(--muted);border-color:var(--border)}
   .consent{font-size:12.5px;color:var(--muted)}
   .prqnote{font-size:11.5px;color:var(--faint);line-height:1.45;margin-top:4px}
+  .loadmsg{grid-column:1/-1;padding:40px 8px;color:var(--muted,#777);font-size:14px}
   .descwrap{margin-bottom:20px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);overflow:hidden}
   .descwrap>summary{cursor:pointer;list-style:none;padding:11px 14px;font-size:12.5px;font-weight:650;color:var(--ink);display:flex;justify-content:space-between;align-items:center;user-select:none}
   .descwrap>summary::-webkit-details-marker{display:none}
@@ -262,6 +263,8 @@
   .labslot .sc{font-family:var(--mono);font-size:11px;color:var(--faint)}
   .labslot.course{background:var(--accent-soft)} .labslot.course .sc{color:var(--accent-ink);font-weight:700}
   .labslot.busy{background:repeating-linear-gradient(45deg,var(--surface-2),var(--surface-2) 5px,var(--border) 5px,var(--border) 6px)}
+  .sb.blk,.labslot.blk{background:repeating-linear-gradient(45deg,var(--surface-2),var(--surface-2) 5px,var(--border) 5px,var(--border) 6px);opacity:.85}
+  .sb.blk .tag2,.labslot.blk .tag2{color:var(--muted)}
   .labslot.clash{background:var(--bad-bg)} .labslot.clash .sc{color:var(--bad)}
   .labslot .tag2{display:block;font-family:var(--mono);font-size:9.5px;font-weight:700;color:var(--accent-ink)}
   .sel{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;position:sticky;top:0}
@@ -311,7 +314,7 @@
   <header class="top">
     <div class="brand">
       <div class="wm">ASC <b>Course&nbsp;Explorer</b> <span class="ramp" id="ramp" aria-hidden="true"></span></div>
-      <div class="sub">IIT Bombay · Autumn 2026 · grade history from 2024–2025 Sem&nbsp;1</div>
+      <div class="sub">IIT Bombay · Spring 2026–27 · grade history from past semesters</div>
     </div>
     <button class="tbtn railtoggle" id="railBtn" aria-label="Toggle filters">☰</button>
     <div class="stat"><span class="n" id="statCourses">—</span><span class="l">courses</span></div>
@@ -367,7 +370,7 @@
         <div class="count"><b id="resN">0</b> courses shown</div>
         <div class="hint" id="rhint"></div>
       </div>
-      <div class="grid" id="grid"></div>
+      <div class="grid" id="grid"><p class="loadmsg">Loading courses…</p></div>
       <div class="empty" id="empty" hidden><b>No courses match.</b><br>Try clearing a filter — or tick “Show courses that clash with my timetable.”</div>
     </main>
   </div>
@@ -417,6 +420,10 @@
 (function(){
   const DATA=JSON.parse(document.getElementById('cdata').textContent);
   const courses=DATA.courses;
+  // Descriptions and historical instructors live in a second JSON block placed after this script,
+  // so the page can render before those ~1 MB have downloaded.
+  let DETAILS={},detailsReady=false;
+  const det=c=>DETAILS[c.code]||{};
   const $=id=>document.getElementById(id);
 
   const GC={AA:'#12A15A',AB:'#54B46B',AC:'#6CBB68',AD:'#7FBE65',AP:'#63B76C',BB:'#8FC163',BC:'#C2CD54',
@@ -429,6 +436,13 @@
   const GROUPS=['1','2','3','4','5','6','7','8','9','10','11','12','XE','L1','L2','L3','L4','L5','L6','LX','X1','X2','X3','XA','XB'];
   const grp=cell=>{const m=/^(\d{1,2})[ABC]$/.exec(cell);return m?m[1]:cell;};
   const offGroups=o=>[...new Set(o.cells.map(grp))];
+  // Lab slots overlap normal lecture slots in time, so a student cannot take both.
+  // Each lab runs across the listed normal slots on one day (see LAB_INFO).
+  const LAB_COVER={L1:['8','9'],L2:['10','11'],L3:['8','9'],L4:['10','11'],L5:['6','7'],L6:['6','7'],LX:['X1','X2','X3']};
+  const LAB_INFO={L1:'Mon 8A+9A',L2:'Tue 10A+11A',L3:'Thu 8B+9B',L4:'Fri 10B+11B',L5:'Wed 6A+7A',L6:'Fri 6B+7B',LX:'Wed X1+X2+X3'};
+  const NEIGH={};   // slot group -> groups it overlaps in time (symmetric, excludes itself)
+  for(const lab in LAB_COVER)for(const g of LAB_COVER[lab]){(NEIGH[lab]=NEIGH[lab]||new Set()).add(g);(NEIGH[g]=NEIGH[g]||new Set()).add(lab);}
+  const neigh=g=>NEIGH[g]||new Set();
 
   const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   function gcolor(g){return GC[g]||NEUTRAL;}
@@ -451,7 +465,7 @@
   const byCode=new Map(courses.map(c=>[c.code,c]));
   const selected=new Map();            // key -> {code,oi,c}
   const blocked=new Set();             // manually filled slot-cells
-  const SEL_K='asc_tt_sem1_v2', BLK_K='asc_tt_block_v3';
+  const SEL_K='asc_tt_sem2_v1', BLK_K='asc_tt_block_v3';
   const keyOf=(code,oi)=>code+'§'+oi;
   const firstSlotOff=c=>c.offerings.findIndex(o=>o.cells.length);
   const courseSel=c=>{for(const s of selected.values())if(s.code===c.code)return true;return false;};
@@ -468,7 +482,7 @@
   function courseFree(c,filled){
     const ws=c.offerings.filter(o=>o.cells.length);
     if(!ws.length)return true;                       // no fixed slot → never clashes
-    return ws.some(o=>!offGroups(o).some(g=>filled.has(g)));
+    return ws.some(o=>!offGroups(o).some(g=>filled.has(g)||[...neigh(g)].some(h=>filled.has(h))));
   }
 
   // ---- filters ----
@@ -584,15 +598,19 @@
   function openDrawer(c){
     drawerCourse=c;
     const tags=[c.type,c.category&&c.category.replace(/\.$/,''),c.level?c.level+'-level':''].filter(Boolean).map(t=>`<span class="tag">${esc(t)}</span>`).join('');
-    const byYear={};c.grades.forEach(r=>{(byYear[r.year]=byYear[r.year]||[]).push(r);});
-    const ghtml=c.grades.length?Object.keys(byYear).sort().reverse().map(y=>{
+    // one group per past term; key = '2025' for Spring (sem 2) of that academic year, '2025s1' for Autumn
+    const termKey=r=>r.sem==='2'?r.year:r.year+'s'+r.sem;
+    const termSem=k=>k.length>4?+k.slice(5):2, termYr=k=>+k.slice(0,4);
+    const termLabel=k=>{const y=termYr(k),m=termSem(k);return m===1?`Autumn ${y}`:m===3?`Summer ${y+1}`:m===4?`Winter AY ${y}–${String(y+1).slice(2)}`:`Spring ${y+1}`;};
+    const byYear={};c.grades.forEach(r=>{(byYear[termKey(r)]=byYear[termKey(r)]||[]).push(r);});
+    const ghtml=c.grades.length?Object.keys(byYear).sort((a,b)=>(termYr(b)*4+termSem(b))-(termYr(a)*4+termSem(a))).map(y=>{
       const rows=byYear[y].slice().sort((a,b)=>a.sec.localeCompare(b.sec,undefined,{numeric:true}));
       const d={};rows.forEach(r=>{for(const k in r.dist)d[k]=(d[k]||0)+r.dist[k];});
       let tot=0;for(const k in d)tot+=d[k];
-      const hi=(c.histInstr&&c.histInstr[y])||{};
-      return `<div class="gyear"><div class="gy">${y} · Semester 1 · ${tot} graded</div>${breakdownInner(d)}<div class="gsub">By section</div>${rows.map(r=>gradeRowHTML(r,hi[r.sec])).join('')}</div>`;
+      const hi=(det(c).histInstr||{})[y]||{};
+      return `<div class="gyear"><div class="gy">${termLabel(y)} · ${tot} graded</div>${breakdownInner(d)}<div class="gsub">By section</div>${rows.map(r=>gradeRowHTML(r,hi[r.sec])).join('')}</div>`;
     }).join('')
-      :`<div class="nohist">No 2024–2025 Sem 1 grade history — likely a new or first-time course.</div>`;
+      :`<div class="nohist">No grade history found in any past term — likely a new course.</div>`;
     drawer.innerHTML=`
       <div class="dhead"><button class="dclose" id="dclose" aria-label="Close">✕</button>
         <span class="dcode">${esc(c.code)}</span><h2 class="dtitle">${esc(c.name)}</h2>
@@ -610,8 +628,8 @@
           ${c.consent?`<div class="prq"><span class="prqlbl">Consent</span><div class="prqx"><span class="consent">Instructor consent may be required</span></div></div>`:''}
           ${c.remarks&&c.remarks.length?`<div class="prqnote">${c.remarks.map(esc).join('  ·  ')}</div>`:''}
         </div>`:''}
-        ${c.desc?`<details class="descwrap" open><summary>Course description<span class="chev">▾</span></summary><div class="descbody">${esc(c.desc).replace(/\n/g,'<br>')}</div></details>`:`<div class="nodesc">No course description is published for this course on ASC.</div>`}
-        <div class="sec"><h4>Sections · Autumn 2026</h4>${c.offerings.map((o,oi)=>offHTML(o,oi)).join('')}</div>
+        ${det(c).desc?`<details class="descwrap" open><summary>Course description<span class="chev">▾</span></summary><div class="descbody">${esc(det(c).desc).replace(/\n/g,'<br>')}</div></details>`:(detailsReady?`<div class="nodesc">No course description is published for this course on ASC.</div>`:`<div class="nodesc">Loading description…</div>`)}
+        <div class="sec"><h4>Sections · Spring 2026–27</h4>${c.offerings.map((o,oi)=>offHTML(o,oi)).join('')}</div>
         <div class="sec"><h4>Grades &amp; instructors by year</h4>${ghtml}</div>
       </div>`;
     $('dclose').onclick=closeDrawer;
@@ -645,30 +663,47 @@
     let h='<thead><tr><th>Day</th><th>08:00</th><th>09:30</th><th>10:35</th><th>11:35</th><th class="lun"></th><th>14:00</th><th>15:30</th><th>17:05</th></tr></thead><tbody>';
     for(const [day,m,a] of ROWS){h+=`<tr><th>${day}</th>`;for(let i=0;i<4;i++)h+=`<td>${sbCell(m[i])}</td>`;h+='<td class="lun"></td>';for(let i=0;i<3;i++)h+=`<td>${sbCell(a[i])}</td>`;h+='</tr>';}
     $('ttGrid').innerHTML=h+'</tbody>';
-    $('labStrip').innerHTML='<span class="lt">Lab slots (afternoons)</span>'+['L1','L2','L3','L4','L5','L6','LX'].map(c=>`<div class="labslot" data-slot="${c}"><span class="sc">${c}</span></div>`).join('');
+    $('labStrip').innerHTML='<span class="lt">Lab slots (afternoons)</span>'+['L1','L2','L3','L4','L5','L6','LX'].map(c=>`<div class="labslot" data-slot="${c}" title="${c} runs ${LAB_INFO[c]} — clashes with those lecture slots"><span class="sc">${c}</span></div>`).join('');
     // click-to-fill
     document.querySelectorAll('#ttGrid [data-slot],#labStrip [data-slot]').forEach(el=>el.addEventListener('click',()=>toggleBlock(el.dataset.slot)));
   }
   function occupancy(){const occ={};selected.forEach(s=>{for(const g of offGroups(s.c.offerings[s.oi]))(occ[g]=occ[g]||[]).push(s);});return occ;}
+  // keys of everything sitting in slot group sl (selected sections + a user-marked busy slot)
+  const itemsAt=(sl,occ)=>(occ[sl]||[]).map(s=>keyOf(s.code,s.oi)).concat(blocked.has(sl)?['BUSY:'+sl]:[]);
+  // clash = two things in one slot, or something in sl plus a different thing in an overlapping lab/normal slot
+  function clashAt(sl,occ){
+    const own=itemsAt(sl,occ);if(own.length>1)return true;if(!own.length)return false;
+    for(const h of neigh(sl))if(itemsAt(h,occ).some(k=>k!==own[0]))return true;
+    return false;
+  }
+  const overlapNames=(sl,occ)=>{const out=[];for(const h of neigh(sl))for(const s of (occ[h]||[]))out.push(`${s.code} (${h})`);for(const h of neigh(sl))if(blocked.has(h))out.push(`busy ${h}`);return out;};
   function paintGrid(occ){
     document.querySelectorAll('#ttModal [data-slot]').forEach(el=>{
       const sl=el.dataset.slot,owners=occ[sl]||[],isB=blocked.has(sl),total=owners.length+(isB?1:0);
-      el.classList.toggle('clash',total>1);
-      el.classList.toggle('course',total===1&&owners.length===1);
-      el.classList.toggle('busy',total===1&&isB&&!owners.length);
+      const cl=clashAt(sl,occ);
+      el.classList.toggle('clash',cl);
+      el.classList.toggle('course',!cl&&total===1&&owners.length===1);
+      el.classList.toggle('busy',!cl&&total===1&&isB&&!owners.length);
       const old=el.querySelector('.tag2');if(old)old.remove();
       if(total){const t=document.createElement('span');t.className='tag2';
         const labels=owners.map(s=>esc(s.code.replace(/\s+/g,'')));if(isB)labels.push('BUSY');
         t.innerHTML=labels.join('<br>');el.appendChild(t);
         el.title=(owners.map(s=>s.code+(s.c.offerings[s.oi].div?' '+s.c.offerings[s.oi].div:'')).concat(isB?['Busy (you marked this slot)']:[])).join('  ·  ');
       } else el.removeAttribute('title');
+      // empty cell that overlaps something already placed: show it as blocked (e.g. L1 chosen -> 8 and 9 blocked)
+      const via=total?[]:[...neigh(sl)].filter(h=>itemsAt(h,occ).length);
+      el.classList.toggle('blk',via.length>0);
+      if(via.length){const t=document.createElement('span');t.className='tag2';t.textContent='via '+via.join(' ');el.appendChild(t);
+        el.title='Blocked: overlaps '+overlapNames(sl,occ).join(', ');}
+      if(cl&&total){const ov=overlapNames(sl,occ);if(ov.length)el.title=(el.title?el.title+'  ·  ':'')+'Overlaps in time with '+ov.join(', ');}
+      else if(!total&&!via.length&&LAB_INFO[sl])el.title=`${sl} runs ${LAB_INFO[sl]} — clashes with those lecture slots`;
     });
   }
   function refreshPlanner(){
     const n=selected.size;const badge=$('ttBadge');badge.textContent=n;badge.hidden=n===0;
     $('calExport').disabled=n===0;
     const occ=occupancy();
-    const clashCells=GROUPS.filter(sl=>(occ[sl]||[]).length+(blocked.has(sl)?1:0)>1);
+    const clashCells=GROUPS.filter(sl=>clashAt(sl,occ));
     const clashKeys=new Set();clashCells.forEach(sl=>(occ[sl]||[]).forEach(s=>clashKeys.add(keyOf(s.code,s.oi))));
     const cb=$('clashBar');
     if(!n&&!blocked.size){cb.className='clashbar ok';cb.textContent='Nothing here yet — add courses from the list, or click slots to mark them busy.';}
@@ -691,7 +726,7 @@
   $('ttOpen').onclick=openTT;$('ttClose').onclick=closeTT;$('ttPrint').onclick=()=>window.print();
 
   // ---- Google Calendar (.ics) export ----
-  const CAL_K='asc_tt_dates_v1';
+  const CAL_K='asc_tt_dates_v2';
   const BYDAY={Mon:'MO',Tue:'TU',Wed:'WE',Thu:'TH',Fri:'FR',Sat:'SA',Sun:'SU'};
   const DOWIDX={Sun:0,Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6};      // JS Date.getDay()
   const pz=n=>String(n).padStart(2,'0');
@@ -702,8 +737,8 @@
 
   function defaultDates(){
     // sensible IITB-style semester window; fully user-editable below
-    const now=new Date(),y=now.getFullYear(),autumn=now.getMonth()>=5; // Jun+ => autumn sem
-    return autumn?{start:`${y}-07-20`,end:`${y}-11-21`}:{start:`${y}-01-05`,end:`${y}-04-30`};
+    const now=new Date(),m=now.getMonth(),y=now.getFullYear()+(m>=5?1:0); // Jun+ => upcoming spring
+    return {start:`${y}-01-05`,end:`${y}-04-30`};
   }
   function loadDates(){let d;try{d=JSON.parse(localStorage.getItem(CAL_K));}catch(e){}if(!d||!d.start||!d.end)d=defaultDates();
     $('calStart').value=d.start;$('calEnd').value=d.end;}
@@ -808,5 +843,14 @@
     document.documentElement.setAttribute('data-theme',next);};
 
   load();buildGrid();render();refreshPlanner();
+
+  function loadDetails(){
+    const el=document.getElementById('ddata');
+    try{DETAILS=el?JSON.parse(el.textContent):{};}catch(e){console.error('details parse failed',e);}
+    detailsReady=true;
+    if(drawerCourse)openDrawer(drawerCourse);   // refresh an already-open drawer
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',loadDetails);else loadDetails();
 })();
 </script>
+<script id="ddata" type="application/json">__DETAILS__</script>

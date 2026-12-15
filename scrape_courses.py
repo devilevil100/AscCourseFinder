@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Scrape running courses for every department from ASC IITB into a CSV."""
-import csv, sys, time, urllib.parse, urllib.request
+import csv, os, sys, time, urllib.parse, urllib.request
 from bs4 import BeautifulSoup
 
-YEAR, SEMESTER = "2026", "1"
-COOKIE = ("JSESSIONID=B6252B6B19F5F9CEF82ABE1632E042A8; "
-          "_ga=GA1.3.1012964073.1782648462")
+YEAR, SEMESTER = "2026", "2"  # Spring 2026-27
+COOKIE = os.environ["ASC_COOKIE"]  # full Cookie header from a logged-in ASC session
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 
@@ -16,7 +15,6 @@ DEPTS = [
     ("CE,CES", "Civil Engineering"),
     ("CH,CHS", "Chemistry"),
     ("CL,CLS", "Chemical Engineering"),
-    ("CM,CMS", "Centre for Climate Studies"),
     ("CS,CSS", "Computer Science and Engineering"),
     ("DH", "Koita Centre for Digital Health"),
     ("DS", "Centre for Machine Intelligence and Data Science"),
@@ -35,12 +33,13 @@ DEPTS = [
     ("MA,SI,MAS", "Mathematics/ASI"),
     ("ME,MES", "Mechanical Engineering"),
     ("MG,MGT,MNG,SOM,IWE,MGS", "Shailesh J. Mehta School of Management"),
+    ("MMM", "Materials, Manufacturing, and Modelling"),
     ("MM,MMS", "Metallurgical Engineering and Materials Science"),
     ("MS", "Makerspace"),
     ("PH,PHS", "Physics"),
     ("PS,PSS", "Ashank Desai Centre for Policy Studies"),
     ("SC,SCS", "Centre for Systems and Control"),
-    ("TD,TDE,TDO", "Centre for Technology Alternatives for Rural Areas"),
+    ("TD,TDE,TDO,TDS", "Centre for Technology Alternatives for Rural Areas"),
 ]
 
 COLS = ["Sr no.", "Type", "Course Code", "Course Name", "Course Type",
@@ -63,24 +62,32 @@ def fetch(deptcd):
 
 
 def parse(html):
-    """Return list of course rows (each a list of 14 cell strings)."""
+    """Return list of course rows (each a list of 14 cell strings).
+
+    ASC dropped the 'Biometric Attendance Enabled?' column (index 10) from the
+    2026-27 pages, so 13-cell rows are padded with an empty value there."""
     soup = BeautifulSoup(html, "lxml")
-    tables = soup.find_all("table")
-    if not tables:
+    table = next((t for t in soup.find_all("table")
+                  if t.find("tr") and "Course Code" in t.find("tr").get_text()
+                  and "Sr no" in t.find("tr").get_text()), None)
+    if table is None:
         return []
     rows = []
-    for r in tables[0].find_all("tr"):
+    for r in table.find_all("tr"):
         cells = r.find_all(["td", "th"], recursive=False)
-        if len(cells) != 14:
+        if len(cells) not in (13, 14):
             continue
         txt = [c.get_text(" ", strip=True) for c in cells]
-        if txt[0].isdigit():          # a real course row (skip header/others)
-            rows.append(txt)
+        if not txt[0].isdigit():      # skip header / nested-table rows
+            continue
+        if len(txt) == 13:
+            txt.insert(10, "")        # missing biometric column
+        rows.append(txt)
     return rows
 
 
 def main():
-    out = "iitb_courses_2026_sem1.csv"
+    out = "iitb_courses_2026_sem2.csv"
     total = 0
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)

@@ -5,10 +5,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from bs4 import BeautifulSoup
 
 CACHE="credit_cache"; WORKERS=6
-COOKIE="JSESSIONID=A626A683DD6F7A80B3CAEA64819627EF; _ga=GA1.3.1012964073.1782648462"
+COOKIE=os.environ["ASC_COOKIE"]
 UA=("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/150.0.0.0 Safari/537.36")
-REFERER="https://asc.iitb.ac.in/academic/utility/RunningCourses.jsp?deptcd=AE,AES&year=2026&semester=1"
+REFERER="https://asc.iitb.ac.in/academic/utility/RunningCourses.jsp?deptcd=AE,AES&year=2026&semester=2"
 WANT=["Total Credits","Type","Lecture","Tutorial","Practical","Selfstudy","Half Semester","Description"]
 
 def cache_path(code): return os.path.join(CACHE, re.sub(r"[^A-Za-z0-9]","_",code)+".html")
@@ -47,7 +47,7 @@ def parse(html):
             "desc":desc}
 
 def main():
-    codes=sorted({r["Course Code"].strip() for r in csv.DictReader(open("iitb_courses_2026_sem1.csv"))})
+    codes=sorted({r["Course Code"].strip() for r in csv.DictReader(open("iitb_courses_2026_sem2.csv"))})
     os.makedirs(CACHE,exist_ok=True)
     print(f"{len(codes)} course codes",file=sys.stderr)
     out={}; done=0; miss=0
